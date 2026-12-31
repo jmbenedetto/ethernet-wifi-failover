@@ -1,0 +1,13 @@
+# Local operating history, safety copies and machine-specific settings
+/logs.md
+/.backup/
+/local-config/
+.DS_Store
+
+# Build outputs
+/monitor
+/switch
+/test
+/test_transaction
+*.dSYM/
+*.o
