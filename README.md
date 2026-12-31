@@ -45,7 +45,7 @@ An Ethernet trial may briefly interrupt a call or remote connection. A reachable
 make test
 ```
 
-Tests build both binaries, exercise simulated outages, hourly retries and transaction recovery, check launchd templates and code signatures, and verify that the monitor rejects activation. They do not change live network preferences. For an out-of-tree build, set `OUT` to an existing directory.
+Tests build the monitor, switcher and administrator updater. They exercise simulated outages, hourly retries, network transaction recovery and deployment rollback. They also check launchd templates and code signatures, and verify that the monitor rejects active mode. They do not change live network preferences. For an out-of-tree build, set `OUT` to an existing directory.
 
 ## 4. Supervised use
 
@@ -57,6 +57,38 @@ The two launchd files are **templates**. Copy them into the ignored `local-confi
 - The switcher records incomplete changes in `/var/db/local.ethernet-wifi-failover.pending.plist`. An unresolved transaction blocks further switches. Inspect the recorded and current orders before intervening.
 - To stop a loaded system job locally, run `sudo launchctl bootout system/local.ethernet-wifi-failover`. This does not revert a completed switch. Restore the original service order in Network settings if needed.
 
-## 5. License
+## 5. Upgrade an existing active service
+
+For a Homebrew package that includes `deploy`, run these commands as your **normal user** after the one-time setup below. Version 0.1.0 predates this command.
+
+```sh
+brew upgrade jmbenedetto/taps/ethernet-wifi-failover
+ethernet-wifi-failover deploy
+```
+
+For a read-only comparison, run `ethernet-wifi-failover deploy --check`. It never invokes sudo. It returns 0 for matching bytes with a daemon readiness record, 1 for different builds, and another nonzero code if comparison or readiness fails. A matching installation does not need a restart. If files match but readiness is uncertain, inspect the service locally rather than forcing an upgrade.
+
+### 5.1. One-time setup
+
+The updater is a separate, root-owned executable. Homebrew must **not** install it into a privileged location. Build it from independently reviewed source with `make test` as a regular user. Use a trusted terminal and obtain the expected SHA-256 of that reviewed updater build. Check that the helper directory is root-owned and not writable by ordinary users. For initial setup only, stage the updater without executing it:
+
+```sh
+helper=/Library/PrivilegedHelperTools/local.ethernet-wifi-failover.deploy
+sudo /usr/bin/install -o root -g wheel -m 0755 ./deploy "$helper.new"
+/usr/bin/codesign --verify --strict --all-architectures "$helper.new"
+/usr/bin/shasum -a 256 "$helper.new"
+```
+
+Stop on any error or checksum difference. Only if the staged bytes match the independent updater digest, publish the file with `sudo /bin/mv -n "$helper.new" "$helper"`. Confirm ownership, mode and checksum at the final path. Never make it setuid or grant passwordless sudo. The updater itself remains outside automatic upgrades.
+
+### 5.2. Approval and recovery
+
+- For a changed switcher, keep local access available. The command requests fresh sudo authentication and asks separately for the **switcher** SHA-256 on the controlling terminal. Obtain that value from a trusted build of the reviewed source with the same toolchain and build settings. Homebrew builds locally; SDK or compiler differences can change the digest. The displayed package digest and an ad hoc signature alone do not establish provenance. If you cannot independently confirm the digest, cancel with a blank line.
+- The updater accepts only a regular file on standard input and snapshots it before approval. It checks the existing job, host, arguments, root ownership, code signatures, journal and system-routed connectivity. It does not edit the plist, install a new service or change VPN settings.
+- For a trusted command path independent of the Homebrew client, run `/usr/bin/sudo -k -- /Library/PrivilegedHelperTools/local.ethernet-wifi-failover.deploy < /opt/homebrew/opt/ethernet-wifi-failover/libexec/switch` from a trusted terminal. Substitute the actual Homebrew prefix on Intel Macs. Only the shell opening the input runs as the normal user. Do not run a Homebrew executable with sudo.
+- Deployment locks out service-order writes. For the first upgrade from the original service, the updater briefly pauses the old job and checks the journal again. It retains the previous binary under `/Library/PrivilegedHelperTools/.backup/upgrade.*/previous`, replaces the helper by atomic rename and restarts only this job. Readiness ties a successful active probe to the new root process, its start time and the installed file.
+- If activation fails, the updater tries to restore and restart the previous helper. A verified rollback still returns failure. An unverified rollback needs local inspection. A power loss or forced kill can interrupt recovery: inspect launchd, the journal and the printed backup path before intervening. Restarting the job resets the one-hour timer and retry delays.
+
+## 6. License
 
 [MIT](LICENSE). You can use, modify and redistribute the software, including commercially, provided you retain the copyright and permission notice.

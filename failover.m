@@ -166,6 +166,9 @@ static BOOL cableReady(void) {
 }
 
 #ifdef ENABLE_SWITCH
+#import "deploy_shared.h"
+#import "deploy_state.h"
+
 static BOOL verifyCable(void) {
     int successes=0;
     for (int i=0;i<3;i++) {
@@ -220,7 +223,12 @@ static BOOL recover(void) {
     NSData *data=[NSData dataWithContentsOfFile:journal options:0 error:&error];
     if (!data) return [error.domain isEqual:NSCocoaErrorDomain] && error.code==NSFileReadNoSuchFileError;
     id pending=[NSPropertyListSerialization propertyListWithData:data options:0 format:nil error:&error];
-    return reconcile(pending);
+    if ([pending isKindOfClass:NSDictionary.class] && ![pending count]) return YES;
+    int lock=changeLock();
+    if (lock<0) return NO;
+    BOOL restored=reconcile(pending);
+    close(lock);
+    return restored;
 }
 #endif
 
@@ -228,10 +236,16 @@ static BOOL deviceName(const char *value) {
     return strncmp(value,"en",2)==0 && value[2] && strspn(value+2,"0123456789")==strlen(value+2);
 }
 
+#ifndef ENABLE_SWITCH
+int deployClient(BOOL checkOnly);
+#endif
+
 static int usage(void) {
     fprintf(stderr,"Usage: %s --list\n       %s --once|--monitor ETHERNET_DEVICE WIFI_DEVICE\n",getprogname(),getprogname());
 #ifdef ENABLE_SWITCH
     fprintf(stderr,"       %s --active ETHERNET_DEVICE WIFI_DEVICE EXPECTED_HOSTNAME\n",getprogname());
+#else
+    fprintf(stderr,"       %s deploy [--check]\n",getprogname());
 #endif
     return 64;
 }
@@ -239,6 +253,18 @@ static int usage(void) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc==2 && strcmp(argv[1],"--list")==0) return listDevices();
+#ifdef ENABLE_SWITCH
+        if (argc==2 && !strcmp(argv[1],"--deployment-protocol")) {
+            puts("ready-v1");
+            return 0;
+        }
+#else
+        if (argc>=2 && !strcmp(argv[1],"deploy")) {
+            if (argc==2) return deployClient(NO);
+            if (argc==3 && !strcmp(argv[2],"--check")) return deployClient(YES);
+            return usage();
+        }
+#endif
         BOOL active=NO, once=argc==4 && strcmp(argv[1],"--once")==0;
 #ifdef ENABLE_SWITCH
         active=argc==5 && strcmp(argv[1],"--active")==0;
@@ -257,6 +283,8 @@ int main(int argc, const char *argv[]) {
         report(active ? @"active; prefer Ethernet, Wi-Fi backup" : @"monitor only; no network changes");
         BOOL locked=NO;
 #ifdef ENABLE_SWITCH
+        NSDictionary *identity=active ? identityFor(getpid(),@ACTIVE,0) : nil;
+        BOOL announced=NO;
         if (active && !recover()) {
             locked=YES;
             report(@"ALERT: pending change unresolved; monitoring until inspected and restarted");
@@ -266,7 +294,7 @@ int main(int argc, const char *argv[]) {
         NSString *previous=nil;
         NSDictionary *priorConfig=nil;
         double heartbeat=0;
-        do {
+        for (;;) {
             @autoreleasepool {
                 double start=now();
                 NSDictionary *config=readOrder();
@@ -281,6 +309,16 @@ int main(int argc, const char *argv[]) {
                 BOOL valid=first!=Hold && [config isEqual:readOrder()] && !locked;
                 BOOL ready=cableReady();
                 int target=decide(&p,now(),valid ? first : Hold,internet,ready);
+#ifdef ENABLE_SWITCH
+                // Signal only after recovery and a real successful probe. Never
+                // refresh the startup inode from a replacement at the same path.
+                BOOL readyNow=active && identity && valid && internet==Up && target==Hold;
+                if (active && readyNow!=announced) {
+                    NSDictionary *record=readyNow ? identity : @{};
+                    if ([record writeToFile:@READY atomically:YES]) announced=readyNow;
+                    else report(@"ALERT: cannot update daemon readiness");
+                }
+#endif
                 NSString *decision=@"keep current order";
                 if (locked) decision=@"hold: unresolved transaction";
                 else if (!valid) decision=@"hold: service order unknown or changed";
@@ -290,7 +328,14 @@ int main(int argc, const char *argv[]) {
                     NSString *action=trial ? @"would test Ethernet; Wi-Fi rollback armed in active mode" : @"would swap";
 #ifdef ENABLE_SWITCH
                     if (active) {
+                        int lock=changeLock();
+                        if (lock<0) {
+                            report(@"hold: network change lock unavailable");
+                            [NSThread sleepForTimeInterval:Interval];
+                            continue;
+                        }
                         BOOL verified=switchTo(config,target,trial);
+                        close(lock);
                         [session invalidateAndCancel];
                         session=nil;
                         if (!verified) {
@@ -313,9 +358,10 @@ int main(int argc, const char *argv[]) {
                 if (![line isEqual:previous] || start>=heartbeat) {
                     report(line); previous=line; heartbeat=start+300;
                 }
-                if (!once) [NSThread sleepForTimeInterval:MAX(0.0,Interval-(now()-start))];
+                if (once) break;
+                [NSThread sleepForTimeInterval:MAX(0.0,Interval-(now()-start))];
             }
-        } while (!once);
+        }
     }
     return 0;
 }

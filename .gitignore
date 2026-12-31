@@ -9,5 +9,7 @@
 /switch
 /test
 /test_transaction
+/deploy
+/test_deploy
 *.dSYM/
 *.o

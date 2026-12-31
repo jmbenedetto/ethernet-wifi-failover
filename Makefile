@@ -6,13 +6,24 @@ MAC = -mmacosx-version-min=13 -fobjc-arc -framework Foundation -framework System
 .PHONY: all test
 all: $(OUT)/monitor
 
-$(OUT)/monitor: failover.m policy.h
-	clang $(CFLAGS) $(MAC) failover.m -o $@
+$(OUT)/monitor: failover.m policy.h deploy_client.m deploy_shared.h deploy_state.h
+	clang $(CFLAGS) $(MAC) failover.m deploy_client.m -o $@
 
-$(OUT)/switch: failover.m policy.h transaction.h
+$(OUT)/deploy: deploy.m deploy_shared.h deploy_state.h
+	clang $(CFLAGS) $(MAC) deploy.m -o $@
+
+$(OUT)/switch: failover.m policy.h transaction.h deploy_shared.h deploy_state.h
 	clang $(CFLAGS) $(MAC) -DENABLE_SWITCH failover.m -o $@
 
-test: all $(OUT)/switch
+test: all $(OUT)/switch $(OUT)/deploy
+	clang $(CFLAGS) $(MAC) test_deploy.m -o $(OUT)/test_deploy
+	$(OUT)/test_deploy $(OUT)
+	codesign --verify $(OUT)/deploy
+	$(OUT)/deploy; test $$? -eq 77
+	$(OUT)/monitor deploy --force; test $$? -eq 64
+	$(OUT)/switch deploy; test $$? -eq 64
+	test "$$($(OUT)/switch --deployment-protocol)" = ready-v1
+	$(OUT)/deploy --force; test $$? -eq 64
 	clang $(CFLAGS) -std=c17 test.c -o $(OUT)/test
 	$(OUT)/test
 	clang $(CFLAGS) -fobjc-arc -framework Foundation test_transaction.m -o $(OUT)/test_transaction
