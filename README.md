@@ -20,7 +20,7 @@ Identify one enabled Ethernet device and one enabled Wi-Fi device, shown as IEEE
 ./monitor --monitor en1 en2
 ```
 
-The first command runs one check. The second runs until interrupted and reports what it would do. The monitor binary has no preference writer. It logs transitions and five-minute heartbeats to the macOS unified log.
+The first command runs one check. The second runs until interrupted and reports what it would do. Both send HTTPS requests to Apple and Google. Those services can see the public IP address of the connection or VPN exit. The monitor binary has no preference writer. It logs transitions and five-minute heartbeats to the macOS unified log.
 
 ```sh
 /usr/bin/log show --last 1h --style compact --predicate 'eventMessage BEGINSWITH "EthernetWiFiFailover:"'
@@ -56,3 +56,7 @@ The two launchd files are **templates**. Copy them into the ignored `local-confi
 - Use only one job at a time. Before activating, record the original service order and arrange local access. Test the loss of each provider upstream, with the local link still connected. Check DNS, VPN, remote access, Ethernet recovery and rollback.
 - The switcher records incomplete changes in `/var/db/local.ethernet-wifi-failover.pending.plist`. An unresolved transaction blocks further switches. Inspect the recorded and current orders before intervening.
 - To stop a loaded system job locally, run `sudo launchctl bootout system/local.ethernet-wifi-failover`. This does not revert a completed switch. Restore the original service order in Network settings if needed.
+
+## 5. License
+
+[MIT](LICENSE). You can use, modify and redistribute the software, including commercially, provided you retain the copyright and permission notice.
